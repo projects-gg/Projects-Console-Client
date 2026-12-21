@@ -15,6 +15,7 @@ namespace MinecraftClient.ChatBots
     /// actions of their components, windows and their items, the player inventory, the held slot, the position and
     /// the player list; takes window clicks, an anvil name, window close, hotbar slot and snapshot requests, and
     /// (version 2) drops, using the held item, and clicks and drops on the player inventory while no window is open.
+    /// Version 5 reports the server's resource packs (the <c>pack</c> group) and the fonts of a window title.
     /// The host may ask for only some event groups (<see cref="EventsEnvVar"/>).
     ///
     /// It never takes a text command: chat and commands keep going through stdin, built by the host from fixed
@@ -30,8 +31,15 @@ namespace MinecraftClient.ChatBots
         public const int MovementProtocolVersion = 3;
 
         /// <summary>
+        /// The version "hello" says to a host that named the <c>pack</c> group (client 4.4.0, pack art): version 4's
+        /// parts as the host asked for them (listed in <c>features</c>), the <c>pack</c> events and <c>titleFonts</c>.
+        /// </summary>
+        public const int PackProtocolVersion = 5;
+
+        /// <summary>
         /// Comma-separated event groups the host wants (<c>chat</c>, <c>players</c>, <c>inv</c>, <c>win</c>,
-        /// <c>held</c>, <c>pos</c>); the others are not even turned into JSON. Unset: every group.
+        /// <c>held</c>, <c>pos</c>, and from version 5 <c>pack</c>); the others are not even turned into JSON. Unset:
+        /// every group of version 1 (not <c>pack</c>).
         /// </summary>
         public const string EventsEnvVar = "MCC_AGENT_EVENTS";
 
@@ -56,6 +64,12 @@ namespace MinecraftClient.ChatBots
             /// (<see cref="AgentAuto.FishEnvVar"/>, <see cref="AgentAuto.MineEnvVar"/>), never in <c>All</c>.
             /// </summary>
             Auto = 128,
+
+            /// <summary>
+            /// Version 5's <c>pack</c> events (the server's resource packs): only when the host names <c>pack</c>, never
+            /// in <c>All</c> (a pack's address can carry a per-player token).
+            /// </summary>
+            Pack = 256,
         }
 
         /// <summary>The groups <paramref name="value"/> names (unknown names count for nothing); null: all of them.</summary>
@@ -75,6 +89,7 @@ namespace MinecraftClient.ChatBots
                     "win" => EventGroups.Windows,
                     "held" => EventGroups.Held,
                     "pos" => EventGroups.Position,
+                    "pack" => EventGroups.Pack,
                     _ => EventGroups.None,
                 };
             }
@@ -89,6 +104,30 @@ namespace MinecraftClient.ChatBots
         /// <summary>As above, plus version 4's events for a host that asked for a mode.</summary>
         internal static EventGroups ReportedGroups(string? events, bool movement, bool auto) =>
             ReportedGroups(events, movement) | (auto ? EventGroups.Auto : EventGroups.None);
+
+        /// <summary>
+        /// The version "hello" says: 5 to a host that named <c>pack</c>, else 4 to one that asked for a mode, 3 for
+        /// movement, 2. A host that asks for none of them sees what it saw before.
+        /// </summary>
+        internal static int HelloVersion(bool pack, bool auto, bool movement) =>
+            pack ? PackProtocolVersion
+            : auto ? AgentAuto.ProtocolVersion
+            : movement ? MovementProtocolVersion
+            : ProtocolVersion;
+
+        /// <summary>
+        /// What "hello.features" lists (from version 4): the parts the host asked for, <c>pack</c> last; null (no
+        /// field) for a host that asked for neither a mode nor pack events, as before.
+        /// </summary>
+        internal static List<string>? HelloFeatures(AgentFeatures features, bool pack, bool auto)
+        {
+            if (!pack && !auto)
+                return null;
+            List<string> names = AgentAuto.FeatureNames(features);
+            if (pack)
+                names.Add("pack");
+            return names;
+        }
 
         private static readonly EventGroups reportedGroups = ReportedGroups(Environment.GetEnvironmentVariable(EventsEnvVar),
             AgentMovement.Enabled, AgentAuto.Fishing || AgentAuto.Mining);
@@ -246,8 +285,9 @@ namespace MinecraftClient.ChatBots
             {
                 helloSent = true;
                 bool auto = fishing is not null || mining is not null;
-                int version = auto ? AgentAuto.ProtocolVersion : movement is null ? ProtocolVersion : MovementProtocolVersion;
-                List<string>? features = auto ? AgentAuto.FeatureNames(AgentAuto.Features) : null;
+                bool pack = Reports(EventGroups.Pack);
+                int version = HelloVersion(pack, auto, movement is not null);
+                List<string>? features = HelloFeatures(AgentAuto.Features, pack, auto);
                 channel.Emit("hello", writer =>
                 {
                     writer.WriteNumber("v", version);
@@ -449,6 +489,9 @@ namespace MinecraftClient.ChatBots
             {
                 // The title component as the server sent it: custom menus draw their background with font glyphs.
                 byte[]? titleRaw = AgentBridgeItems.RawComponent(container.TitleComponent);
+                // Version 5: the title's fonts over the plain title, when one is not the default (the host draws glyphs).
+                List<(int Count, string Font)>? titleFonts =
+                    AgentBridgeText.TitleFonts(container.TitleComponent, title, GetProtocolVersion());
                 seq = channel.Emit("win_open", writer =>
                 {
                     writer.WriteNumber("id", inventoryId);
@@ -460,6 +503,12 @@ namespace MinecraftClient.ChatBots
                     {
                         writer.WritePropertyName("titleRaw");
                         writer.WriteRawValue(titleRaw, skipInputValidation: true);
+                    }
+
+                    if (titleFonts is not null)
+                    {
+                        writer.WritePropertyName("titleFonts");
+                        AgentBridgeText.WriteSpans(writer, titleFonts);
                     }
                 });
             }
@@ -515,6 +564,25 @@ namespace MinecraftClient.ChatBots
             if (active && Reports(EventGroups.Held))
                 channel.Emit("held", writer => writer.WriteNumber("slot", slot));
         }
+
+        // Version 5: the server's resource packs, after the client answered (also in the configuration phase, before the
+        // join). Nothing is downloaded for them.
+        public override void OnResourcePackPush(Guid? id, string url, string hash, bool forced, bool configuration)
+        {
+            if (!active || !Reports(EventGroups.Pack))
+                return;
+            foreach (AgentBridgePacks.PackEvent pack in AgentBridgePacks.Push(id, url, hash, forced, configuration))
+                EmitPack(pack);
+        }
+
+        public override void OnResourcePackPop(Guid? id, bool configuration)
+        {
+            if (active && Reports(EventGroups.Pack))
+                EmitPack(AgentBridgePacks.Pop(id, configuration));
+        }
+
+        private void EmitPack(AgentBridgePacks.PackEvent pack) =>
+            channel.Emit(AgentBridgePacks.EventName, writer => AgentBridgePacks.Write(writer, pack));
 
         public override void Update()
         {

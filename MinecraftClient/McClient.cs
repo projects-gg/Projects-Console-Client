@@ -5452,6 +5452,29 @@ namespace MinecraftClient
         }
 
         /// <summary>
+        /// Called when the server pushed a resource pack and the client answered it
+        /// </summary>
+        /// <param name="id">The pack's id (1.20.3+), or null</param>
+        /// <param name="url">The pack's address</param>
+        /// <param name="hash">The announced SHA-1</param>
+        /// <param name="forced">The server requires the pack</param>
+        /// <param name="configuration">The packet came in the configuration phase</param>
+        public void OnResourcePackPush(Guid? id, string url, string hash, bool forced, bool configuration)
+        {
+            DispatchBotEvent(bot => bot.OnResourcePackPush(id, url, hash, forced, configuration));
+        }
+
+        /// <summary>
+        /// Called when the server removed one resource pack, or every pack (1.20.3+)
+        /// </summary>
+        /// <param name="id">The pack's id; null: every pack</param>
+        /// <param name="configuration">The packet came in the configuration phase</param>
+        public void OnResourcePackPop(Guid? id, bool configuration)
+        {
+            DispatchBotEvent(bot => bot.OnResourcePackPop(id, configuration));
+        }
+
+        /// <summary>
         /// Called when and explosion occurs on the server
         /// </summary>
         /// <param name="location">Explosion location</param>

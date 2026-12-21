@@ -692,10 +692,7 @@ namespace MinecraftClient.Protocol.Handlers
                                 break;
 
                             case ConfigurationPacketTypesIn.RemoveResourcePack:
-                                if (dataTypes.ReadNextBool(packetData)) // Has UUID
-                                    ChatParser.RemoveResourcePackTranslations(dataTypes.ReadNextUUID(packetData).ToString("D")); // UUID
-                                else
-                                    ChatParser.ClearResourcePackTranslations();
+                                HandleRemoveResourcePackPacket(packetData, configuration: true);
                                 break;
 
                             case ConfigurationPacketTypesIn.ResourcePack:
@@ -831,9 +828,10 @@ namespace MinecraftClient.Protocol.Handlers
             else
                 packIdentifier = url;
 
+            var forced = false;
             if (protocolVersion >= MC_1_17_Version)
             {
-                dataTypes.ReadNextBool(packetData); // Forced
+                forced = dataTypes.ReadNextBool(packetData); // Forced
                 if (dataTypes.ReadNextBool(packetData)) // Has Prompt Message
                     dataTypes.ReadNextChat(packetData); // Prompt Message
             }
@@ -856,7 +854,8 @@ namespace MinecraftClient.Protocol.Handlers
             var acceptedResourcePackData = dataTypes.ConcatBytes(basePacketData, DataTypes.GetVarInt(3));
             var loadedResourcePackData = dataTypes.ConcatBytes(basePacketData, DataTypes.GetVarInt(0));
 
-            if (currentState == CurrentState.Configuration)
+            var configuration = currentState == CurrentState.Configuration;
+            if (configuration)
             {
                 SendPacket(ConfigurationPacketTypesOut.ResourcePackResponse, acceptedResourcePackData); // Accepted
                 SendPacket(ConfigurationPacketTypesOut.ResourcePackResponse,
@@ -868,7 +867,24 @@ namespace MinecraftClient.Protocol.Handlers
                 SendPacket(PacketTypesOut.ResourcePackStatus, loadedResourcePackData); // Successfully loaded
             }
 
+            // Bots learn of the pack once the server has its answer (the agent bridge's "pack" events); nothing is
+            // downloaded for them. Before 1.20.3 a server has one pack and no id.
+            handler.OnResourcePackPush(ChatBots.AgentBridgePacks.PushId(protocolVersion, uuid), url, hash, forced, configuration);
+
             ChatParser.LoadResourcePackTranslations(packIdentifier, url, hash);
+        }
+
+        /// <summary>
+        /// Remove Resource Pack (1.20.3+, configuration and play): one pack by its id, or every pack.
+        /// </summary>
+        private void HandleRemoveResourcePackPacket(Queue<byte> packetData, bool configuration)
+        {
+            Guid? id = dataTypes.ReadNextBool(packetData) ? dataTypes.ReadNextUUID(packetData) : null; // Has UUID, UUID
+            if (id is { } removed)
+                ChatParser.RemoveResourcePackTranslations(removed.ToString("D"));
+            else
+                ChatParser.ClearResourcePackTranslations();
+            handler.OnResourcePackPop(id, configuration);
         }
 
         private bool HandlePlayPackets(int packetId, Queue<byte> packetData)
@@ -2643,10 +2659,7 @@ namespace MinecraftClient.Protocol.Handlers
 
                     break;
                 case PacketTypesIn.RemoveResourcePack:
-                    if (dataTypes.ReadNextBool(packetData)) // Has UUID
-                        ChatParser.RemoveResourcePackTranslations(dataTypes.ReadNextUUID(packetData).ToString("D")); // UUID
-                    else
-                        ChatParser.ClearResourcePackTranslations();
+                    HandleRemoveResourcePackPacket(packetData, configuration: false);
                     break;
                 case PacketTypesIn.ResourcePackSend:
                     HandleResourcePackPacket(packetData);

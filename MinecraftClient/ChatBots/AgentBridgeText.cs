@@ -40,6 +40,13 @@ namespace MinecraftClient.ChatBots
             public static readonly Look None = new(null, null, null, null, null, null);
 
             /// <summary>
+            /// The part's font (client 4.4.0, <c>titleFonts</c>): a resource location (<c>namespace:path</c>), or
+            /// <see cref="BadFont"/> when the component named one that is not. Not part of <see cref="Code"/>: spans carry
+            /// no font. A formatting code in a text keeps it (the game's <c>Style.applyLegacyFormat</c>).
+            /// </summary>
+            public string? Font { get; init; }
+
+            /// <summary>
             /// Where a lore line starts (the game's <c>ItemLore</c> style: dark purple and italic; the dark purple is the
             /// field's own colour, so it is left unset).
             /// </summary>
@@ -55,7 +62,10 @@ namespace MinecraftClient.ChatBots
                 Bold ?? parent.Bold,
                 Strikethrough ?? parent.Strikethrough,
                 Underlined ?? parent.Underlined,
-                Italic ?? parent.Italic);
+                Italic ?? parent.Italic)
+            {
+                Font = Font ?? parent.Font,
+            };
 
             /// <summary>The span code: the colour, then the flags that are on.</summary>
             public string Code()
@@ -180,7 +190,7 @@ namespace MinecraftClient.ChatBots
                     if (i + 1 < text.Length && text[i + 1] == '#' && i + 7 < text.Length)
                     {
                         string? hex = ColorCode(text.Substring(i + 1, 7));
-                        next = hex is null ? current : Look.Colored(hex);
+                        next = hex is null ? current : Look.Colored(hex) with { Font = current.Font };
                         i += 7;
                     }
                     else
@@ -188,7 +198,7 @@ namespace MinecraftClient.ChatBots
                         char code = i + 1 < text.Length ? char.ToLowerInvariant(text[i + 1]) : '\0';
                         next = code switch
                         {
-                            >= '0' and <= '9' or >= 'a' and <= 'f' => Look.Colored(code.ToString()),
+                            >= '0' and <= '9' or >= 'a' and <= 'f' => Look.Colored(code.ToString()) with { Font = current.Font },
                             'k' => current with { Obfuscated = true },
                             'l' => current with { Bold = true },
                             'm' => current with { Strikethrough = true },
@@ -418,7 +428,10 @@ namespace MinecraftClient.ChatBots
                     Flag(nbt, "bold"),
                     Flag(nbt, "strikethrough"),
                     Flag(nbt, "underline") ?? Flag(nbt, "underlined"),
-                    Flag(nbt, "italic"));
+                    Flag(nbt, "italic"))
+                {
+                    Font = nbt.TryGetValue("font", out object? font) ? FontName(font) : null,
+                };
             }
 
             /// <summary>A JSON text component (before 1.20.3; legacy text too), as ChatParser.JSONData2String reads it.</summary>
@@ -490,7 +503,16 @@ namespace MinecraftClient.ChatBots
                     Flag(obj, "bold"),
                     Flag(obj, "strikethrough"),
                     Flag(obj, "underline") ?? Flag(obj, "underlined"),
-                    Flag(obj, "italic"));
+                    Flag(obj, "italic"))
+                {
+                    // A JSON null is no font; any other value that is not a string is not a resource location.
+                    Font = obj["font"] switch
+                    {
+                        null => null,
+                        JsonValue value when value.TryGetValue(out string? name) => FontName(name),
+                        _ => BadFont,
+                    },
+                };
             }
         }
 
@@ -501,7 +523,7 @@ namespace MinecraftClient.ChatBots
         /// left of it, an ellipsis included.
         /// </summary>
         internal static List<(int Length, string Code, PartEvent? Event)>? SpanRuns(Walk walk, string plain,
-            Func<string, string> cut)
+            Func<string, string> cut, Func<Look, string>? key = null)
         {
             if (walk.Failed || plain.Length == 0)
                 return null;
@@ -514,7 +536,7 @@ namespace MinecraftClient.ChatBots
                 if (shown.Length == 0)
                     continue;
                 joined.Append(shown);
-                raw.Add((shown.Length, look.Code(), ev));
+                raw.Add((shown.Length, key is null ? look.Code() : key(look), ev));
             }
 
             if (!string.Equals(cut(joined.ToString()), plain, StringComparison.Ordinal))
@@ -585,7 +607,101 @@ namespace MinecraftClient.ChatBots
             return spans.Count <= max ? spans : null;
         }
 
-        /// <summary>Writes spans as <c>[[length, code], ...]</c>.</summary>
+        /// <summary>The game's own font: a part that names none (nor any of its parents) is drawn with it.</summary>
+        public const string DefaultFont = "minecraft:default";
+
+        /// <summary>A part's font that is not a resource location (the game refuses such a text): no title fonts.</summary>
+        internal const string BadFont = "";
+
+        /// <summary>Longest font name read; a longer one counts as not a resource location.</summary>
+        private const int MaxFontName = 256;
+
+        /// <summary>
+        /// A component's <c>font</c> as the game reads it, a resource location: <c>gui</c> is <c>minecraft:gui</c>, an
+        /// empty namespace is <c>minecraft</c>. <see cref="BadFont"/> for anything else (a value that is not a string,
+        /// upper case, a space, an empty path, ...).
+        /// </summary>
+        internal static string FontName(object? value)
+        {
+            if (value is not string name || name.Length == 0 || name.Length > MaxFontName)
+                return BadFont;
+
+            int colon = name.IndexOf(':');
+            string space = colon > 0 ? name[..colon] : "minecraft";
+            string path = colon >= 0 ? name[(colon + 1)..] : name;
+            bool valid = path.Length > 0
+                         && space.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-' or '.')
+                         && path.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-' or '.' or '/');
+            return valid ? space + ":" + path : BadFont;
+        }
+
+        /// <summary>
+        /// <c>titleFonts</c> of <c>win_open</c> (client 4.4.0): the fonts of a window title over <paramref name="title"/>,
+        /// the plain title the event carries (cut at <see cref="AgentBridgeItems.MaxTextLength"/>, Private Use Area
+        /// glyphs kept), as runs of <c>(count, font)</c> in order, each count a number of Unicode code points (a
+        /// surrogate pair is one), adjacent runs of one font as one, together covering the whole title. A part's font is
+        /// its own <c>font</c>, else its parent's, else <see cref="DefaultFont"/>. Null when every run is the default font,
+        /// before 1.16 (components had no fonts), when a shown part's font is not a resource location, or when the walk
+        /// does not come to exactly <paramref name="title"/>.
+        /// </summary>
+        public static List<(int Count, string Font)>? TitleFonts(object? component, string title, int protocol)
+        {
+            if (protocol < global::MinecraftClient.Protocol.Handlers.Protocol18Handler.MC_1_16_Version)
+                return null;
+
+            Walk walk = new();
+            switch (component)
+            {
+                case Dictionary<string, object> nbt:
+                    walk.Nbt(nbt, Look.None, null, 0);
+                    break;
+                case string text:
+                    walk.Json(global::MinecraftClient.Json.ParseJson(text), Look.None, null, 0);
+                    break;
+                default:
+                    return null;
+            }
+
+            List<(int Length, string Code, PartEvent? Event)>? runs = SpanRuns(walk, title,
+                joined => AgentBridgeItems.Cut(joined, AgentBridgeItems.MaxTextLength), look => look.Font ?? DefaultFont);
+            if (runs is null)
+                return null;
+
+            List<(int Count, string Font)> fonts = [];
+            bool custom = false;
+            int offset = 0;
+            foreach ((int length, string font, _) in runs)
+            {
+                if (font == BadFont)
+                    return null;
+                int count = CodePoints(title, offset, length);
+                offset += length;
+                if (fonts.Count > 0 && fonts[^1].Font == font)
+                    fonts[^1] = (fonts[^1].Count + count, font);
+                else
+                    fonts.Add((count, font));
+                custom |= font != DefaultFont;
+            }
+
+            return custom ? fonts : null;
+        }
+
+        /// <summary>The Unicode code points of <paramref name="text"/>'s range: a surrogate pair counts once.</summary>
+        internal static int CodePoints(string text, int start, int length)
+        {
+            int count = 0;
+            int end = start + length;
+            for (int i = start; i < end; i++)
+            {
+                if (char.IsHighSurrogate(text[i]) && i + 1 < end && char.IsLowSurrogate(text[i + 1]))
+                    i++;
+                count++;
+            }
+
+            return count;
+        }
+
+        /// <summary>Writes spans as <c>[[length, code], ...]</c> (also title fonts, <c>[[count, font], ...]</c>).</summary>
         public static void WriteSpans(Utf8JsonWriter writer, List<(int Length, string Code)> spans)
         {
             writer.WriteStartArray();
