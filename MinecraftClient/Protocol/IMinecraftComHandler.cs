@@ -506,6 +506,24 @@ namespace MinecraftClient.Protocol
         void OnSetExperience(float Experiencebar, int Level, int TotalExperience);
 
         /// <summary>
+        /// Called when the server pushed a resource pack and the client answered it (accepted, then loaded). Nothing is
+        /// downloaded for it.
+        /// </summary>
+        /// <param name="id">The pack's id from 1.20.3; null before, when a server has one pack and a push replaces it</param>
+        /// <param name="url">The pack's address, as the server sent it</param>
+        /// <param name="hash">The pack's SHA-1 as the server announced it (may be empty, or not a hash)</param>
+        /// <param name="forced">The server requires the pack (1.17+; false before)</param>
+        /// <param name="configuration">The packet came in the configuration phase (1.20.2+), not in play</param>
+        void OnResourcePackPush(Guid? id, string url, string hash, bool forced, bool configuration);
+
+        /// <summary>
+        /// Called when the server removed a resource pack (1.20.3+)
+        /// </summary>
+        /// <param name="id">The pack's id; null: every pack</param>
+        /// <param name="configuration">The packet came in the configuration phase, not in play</param>
+        void OnResourcePackPop(Guid? id, bool configuration);
+
+        /// <summary>
         /// Called when client need to change slot.
         /// </summary>
         /// <remarks>Used for setting player slot after joining game</remarks>

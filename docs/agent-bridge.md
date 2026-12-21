@@ -12,13 +12,15 @@ Code: `MinecraftClient/ChatBots/AgentBridge.cs` (events and operations),
 `ConsoleKinds.cs` and `AutoRespond.cs` (version 2's console kinds and strict values).
 Tests: `MinecraftClient.Tests/AgentBridgeTests.cs`, `AgentBridgeV2Tests.cs`, `ConsoleKindsTests.cs`,
 `AutoRespondVarsTests.cs`. Version 4: `AgentAuto.cs` (its variables, settings and the mining blocks), `AgentAutoHost.cs` (what the
-modes need from the client, the item rules), `AgentFishing.cs`, `AgentMining.cs`; tests `AgentAutoTests.cs`.
+modes need from the client, the item rules), `AgentFishing.cs`, `AgentMining.cs`; tests `AgentAutoTests.cs`. Version 5:
+`AgentBridgePacks.cs` (the `pack` events), `AgentBridgeText.cs` (`TitleFonts`); tests `AgentBridgeV5Tests.cs`.
 
 Contract version: **2** (the `v` of `hello`): version 1 as described below, and the additions in
 [Version 2](#version-2-client-411). A host that asks for movement (`MCC_AGENT_MOVE=1`) gets **3**: version 2 and
 [Version 3](#version-3-client-420-movement). A host that asks for auto-fishing or auto-mining (`MCC_AGENT_FISH=1`,
 `MCC_AGENT_MINE=1`) gets **4**: [Version 4](#version-4-client-430-auto-fishing-and-auto-mining), with version 3 when it asked for
-movement too.
+movement too. A host that names the `pack` event group (`MCC_AGENT_EVENTS`) gets **5**:
+[Version 5](#version-5-client-440-pack-art), with the parts of versions 3 and 4 it asked for (`hello.features`).
 
 ## Activation
 
@@ -78,6 +80,7 @@ The bridge runs only when the host names both descriptors in the environment:
 | `held` | `slot` | the selected hotbar slot changed |
 | `pos` | `x`, `y`, `z`, `dim` | moved by a block or more, or changed dimension (checked once a second) |
 | `ack` | `id`, `op` | an operation was carried out (sent to the server) |
+| `pack` | `op`, `phase`, `id`, `url`, `hash`, `forced` | version 5, only for a host that names `pack`: the server pushed or removed a resource pack ([Version 5](#version-5-client-440-pack-art)) |
 | `err` | `id?`, `op`, `reason`, ... | an operation was refused, or something went wrong |
 
 ### `chat`
@@ -336,6 +339,7 @@ longer waits for the window's content (below).
   `win_slot`, `win_close`), `held` (`held`), `pos` (`pos`). Only the named groups are written; the others are not
   even turned into JSON and use no `seq`. `hello`, `joined`, `left`, `ack` and `err` are always written.
 - Unset: every group, as in version 1. Unknown names count for nothing; set but empty: no group.
+- Version 5 adds `pack` (`pack`), written only when named: unset does not include it.
 - Without `chat` the client collects no click actions. Without `win` windows are still tracked (player inventory
   operations wait for a window to close), but no window operation can name one.
 - `snapshot` of a group that is not written: `err` `masked`.
@@ -751,6 +755,77 @@ when the client's own lookup reached another one (DNS rebinding, a cut SRV answe
 | `entities_disabled`, `terrain_disabled` | fishing without entity handling, mining without terrain handling |
 | `inventory_disabled` | a mode without inventory handling (already known as `op: "init"`) |
 
+## Version 5 (client 4.4.0): pack art
+
+For the cloud's pack art (the PACK-ART contract, section 2): the cloud's inventory views draw a third-party server's custom menus
+and items from that server's own resource packs. The client says which packs the server applies and which fonts a window title is
+drawn with; the machine (`afk-host`) downloads and reads the packs itself. The client downloads nothing for this and answers the
+server exactly as before (accepted, then loaded; the pack translations stay as configured).
+
+- `pack` is an event group of its own, written only when `MCC_AGENT_EVENTS` names it (`chat,inv,win,pack`). An unset
+  `MCC_AGENT_EVENTS` ("every group") does not include it: a pack's address can carry a per-player token.
+- A host that names it gets `hello.v` **5** and `hello.features` with `pack` last: `["pack"]`, or with version 3's and 4's parts
+  the host asked for, `["move", "fish", "pack"]`. Version 5 includes those parts only as `features` lists them. A host that does not
+  name `pack` sees `v` 2, 3 or 4 and `features` as before.
+- `titleFonts` on `win_open` is additive and goes to every host that gets window events, whether it names `pack` or not.
+
+### `pack`
+
+```json
+{"e":"pack","seq":5,"at":1792844158000,"op":"push","phase":"cfg","id":"6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b","url":"https://cdn.example.net/menus.zip","hash":"0123456789abcdef0123456789abcdef01234567","forced":true}
+{"e":"pack","seq":9,"at":1792844161000,"op":"pop","phase":"play","id":"6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b"}
+{"e":"pack","seq":12,"at":1792844170000,"op":"clear","phase":"play","id":null}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `op` | `push` (the server added a pack), `pop` (it removed one) or `clear` (no pack is left) |
+| `phase` | `cfg`: the packet came in the configuration phase (1.20.2+: before the join, or at a proxy's server switch); `play`: in play |
+| `id` | the pack's id, a UUID (lower case, with hyphens), from 1.20.3; `null` before 1.20.3 and for `clear` |
+| `url` | push only: the pack's address as the server sent it (trimmed as the game trims it), an http or https URL of at most 2048 characters |
+| `hash` | push only: the SHA-1 the server announced, 40 lower case hex digits, or `""` when it announced none or something else. Only a hint: the host hashes what it downloads |
+| `forced` | push only: the server requires the pack (1.17+; `false` before) |
+
+- A push is written once the client has answered the server, a removal when it arrives. Packs apply in the order of their pushes
+  (first applied first, later ones over earlier ones), as in the game.
+- From 1.20.3 a server can send several packs: each push is a `push` with its id. Remove Resource Pack with an id is a `pop`;
+  without one ("remove all") it is a `clear`.
+- Before 1.20.3 a server has one pack and a push replaces it: the client writes `clear`, then `push` with `id` null. 1.20.2 does
+  the same in its configuration phase, with `phase` `cfg`.
+- Nothing is written where the client reads no pack packet: 1.4.6 to 1.6.4 have none, and 1.7 sends its pack on a plugin channel
+  (`MC|RPack`) that the client does not read.
+- A push the game would refuse writes nothing: its address is not an http or https URL with a host (`level://`, `ftp://`, ...).
+  The game answers it as a failure and keeps its packs; this client still answers it as before. A push whose address is longer than
+  2048 characters is not written either; before 1.20.3 its `clear` still is, since the game replaces its one pack with it.
+- A push the client does not answer (an address that does not start with `http` and no 40 character hash, a probe some plugins
+  send) writes nothing.
+- The game drops a server's packs when it leaves the server: the host clears its list on `left`.
+
+### Title fonts (`titleFonts`)
+
+```json
+{"e":"win_open","seq":40,"at":1792844170000,"id":3,"type":"generic_9x6","title":"\ue001\ue002Kitler","size":54,"total":90,
+ "titleRaw":{"extra":[{"font":"projects:gui","text":"\ue001\ue002"},{"text":"Kitler"}],"text":""},
+ "titleFonts":[[2,"projects:gui"],[6,"minecraft:default"]]}
+```
+
+- Runs over `title` (the plain title the event already carries: cut at 256 UTF-16 units, Private Use Area glyphs kept), as
+  `[[count, "namespace:path"], ...]`, in order, covering the whole title. `count` is a number of Unicode code points, not UTF-16
+  units: a surrogate pair (a supplementary Private Use Area glyph, an emoji) is one. Adjacent runs of one font are one.
+- A part's font is its own `font`, else its parent's (`extra`, the parts after a list's first one, a translation's arguments),
+  else `minecraft:default`. A formatting code in a text keeps the font. A font without a namespace is `minecraft`'s (`gui` is
+  `minecraft:gui`).
+- Read from the title component as the server sent it: JSON before 1.20.3, NBT from 1.20.3 (what `titleRaw` is written from).
+- Present only when some run's font is not `minecraft:default`: absent means all default. Also absent before 1.16 (components
+  had no fonts), when the client's walk of the component does not come to exactly `title` (as for item spans, "Client 4.2.3"), and
+  when a part that draws text names a font that is not a resource location (the game refuses such a text).
+
+### Client changes for every user
+
+- Bots and scripts get `ChatBot.OnResourcePackPush(id, url, hash, forced, configuration)`, after the client answered a push, and
+  `ChatBot.OnResourcePackPop(id, configuration)`, when the server removes one pack (`id`) or all of them (`null`). The answers,
+  the pack translations and what the client downloads stay as they were.
+
 ## Client 4.2.3: heads and styled text
 
 For the cloud's inventory view (projects-studio `services/cloud-afk/README.md`, "Inventory"): a player head's own skin
@@ -1114,6 +1189,9 @@ a core per idle client against 0.84 %, 60 context switches a second against 140;
   configuring the client, not only from the join that follows: before, a tick in between sent the last server's
   position to the new one. AntiAFK searches its walk off the client tick: the client no longer stops for up to 2
   seconds while it searches.
+- Since 4.4.0: version 5's `pack` events (and `hello.v` 5) only for a host whose `MCC_AGENT_EVENTS` names `pack`; `win_open`
+  gains `titleFonts` for every host with window events (additive, ignored by an older host). For every user: bots and scripts get
+  `OnResourcePackPush` and `OnResourcePackPop`; the answers to a pack and what the client downloads stay as they were.
 - Other changes the bridge needed, active for every user:
   - the client follows the server's cursor item (1.21.2+ cursor packet, carried item of a full resync);
   - an item's removed components are kept (`Item.RemovedComponents`);
