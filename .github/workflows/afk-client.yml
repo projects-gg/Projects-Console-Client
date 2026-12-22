@@ -44,8 +44,11 @@ jobs:
           - { os: windows-latest, rid: win-arm64, key: windows-aarch64 }
           - { os: ubuntu-latest, rid: linux-x64, key: linux-x86_64 }
           - { os: ubuntu-latest, rid: linux-arm64, key: linux-aarch64 }
-          - { os: macos-latest, rid: osx-x64, key: macos-x86_64 }
-          - { os: macos-latest, rid: osx-arm64, key: macos-aarch64 }
+          # Both macOS packages build on the Intel image (osx-arm64 is a cross publish, signed ad hoc
+          # all the same): on 22 Dec 2026 macos-latest (arm64) jobs went unassigned for over an hour,
+          # five tries, "capacity constraints". macos-15-intel is GitHub's last Intel image (to Aug 2027).
+          - { os: macos-15-intel, rid: osx-x64, key: macos-x86_64 }
+          - { os: macos-15-intel, rid: osx-arm64, key: macos-aarch64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
